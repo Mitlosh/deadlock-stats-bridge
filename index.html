@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>-</title>
+<script>
+// The game can only read this page's title, so every answer goes out through it.
+// The account id comes after # and is never sent to the host of this page.
+const id = (location.hash.match(/^#(\d{3,10})$/) || [])[1]
+const API = 'https://api.deadlock-api.com/v1/'
+const queue = []
+let sent = 0
+const say = (s) => queue.push(s)
+setInterval(() => { if (queue.length) document.title = 'SP|' + (++sent) + '|' + queue.shift() }, 150)
+
+function storage() {
+  try {
+    const n = Number(localStorage.getItem('opens') || 0) + 1
+    localStorage.setItem('opens', String(n))
+    return 'пам\u02bcять сторінки: відкрито ' + n + ' раз'
+  } catch (e) { return 'памʼять сторінки: ' + e.name }
+}
+
+async function get(tag, path) {
+  const start = Date.now()
+  try {
+    const r = await fetch(API + path)
+    const body = await r.text()
+    let rows = 'не JSON'
+    try { rows = JSON.parse(body).length + ' записів' } catch (e) { rows += ' (' + e.name + ')' }
+    say(`F|${tag}|${r.status}, ${Math.round(body.length / 1024)} КБ, ${rows}, ${Date.now() - start} мс`)
+  } catch (e) { say(`F|${tag}|${e}`) }
+}
+
+async function run() {
+  say('W|' + (navigator.userAgent.match(/Chrome\/\d+/) || ['?'])[0])
+  say('S|' + storage())
+  for (const n of [1000, 4000, 16000, 64000]) say(`L|${n}|` + 'x'.repeat(n))
+  if (id) {
+    await get('історія', `players/${id}/match-history`)
+    await get('метадані', `matches/metadata?account_ids=${id}&only_filtered_players=true&include_info=true&include_player_info=true&include_player_kda=true&include_player_final_stats=true&extra_player_columns=mvp_rank&limit=1000`)
+  }
+  say('E|')
+}
+run()
+</script>
+</html>
