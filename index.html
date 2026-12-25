@@ -18,6 +18,9 @@ function say(kind, text = '') {
 }
 setInterval(() => { if (queue.length) document.title = `DS|${++sent}|${queue.shift()}` }, 100)
 
+// Names come in any alphabet, and nobody promises that a title passes them through whole.
+const pack = (o) => JSON.stringify(o).replace(/[^!-~]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+
 function read(key) {
   try { return JSON.parse(localStorage.getItem(key)) } catch (e) { console.warn(key, e); return null }
 }
@@ -86,10 +89,42 @@ async function averages(rows, mode, api) {
   return out
 }
 
+// An extra that fails must not take the rest with it.
+const orElse = (what, old, work) => work.catch((e) => { console.warn(what, e); return old })
+
+// Where the player died in the last matches of each mode: [second, x, y, the killer's hero or 0], 1000 is the edge of the map.
+const LAST = 20, MAP_RADIUS = 10752
+async function deaths(id, rows, known) {
+  const seen = {}, out = {}, ask = []
+  for (const r of rows) {
+    seen[r[5]] = (seen[r[5]] || 0) + 1
+    if (r[5] === 'o' || r.length < 14 || seen[r[5]] > LAST) continue
+    if (known[r[0]]) out[r[0]] = known[r[0]]; else ask.push(r[0])
+  }
+  if (!ask.length) return out
+  const at = (v) => Math.round(v / MAP_RADIUS * 1000)
+  for (const m of await get(`matches/metadata?match_ids=${ask}&include_player_info=true&include_player_death_details=true&limit=100`)) {
+    const me = m.players.find((p) => p.account_id === Number(id)), list = me && me.death_details
+    if (!list || !list.length && me.deaths) continue
+    const by = (d) => { const k = m.players.find((p) => p.player_slot === d.killer_player_slot); return k && k !== me ? k.hero_id : 0 }
+    out[m.match_id] = list.map((d) => [d.game_time_s, at(d.death_pos[0]), at(d.death_pos[1]), by(d)])
+  }
+  return out
+}
+
+// Steam friends the player had in the team: [account id, name, match ids]. Names only for those met more than twice.
+async function mates(id, known) {
+  const met = {}
+  for (const mode of ['normal', 'street_brawl']) for (const m of await get(`players/${id}/mate-stats?same_party=true&game_mode=${mode}`)) met[m.mate_id] = [...(met[m.mate_id] || []), ...m.matches]
+  const often = Object.keys(met).filter((k) => met[k].length > 2), names = Object.fromEntries(known)
+  if (often.length) for (const p of await orElse('names', [], get('players/steam?account_ids=' + often))) names[p.account_id] = p.personaname
+  return Object.keys(met).map((k) => [Number(k), names[k] || '', met[k]])
+}
+
 async function load(id) {
   const key = 'ds:' + id
   const old = read(key)
-  if (old) say('C', JSON.stringify({ at: old.at, rows: old.rows, avg: old.avg, med: old.med }))
+  if (old) say('C', pack({ at: old.at, rows: old.rows, avg: old.avg, med: old.med, deaths: old.deaths, mates: old.mates }))
   try {
     // Outcome 5 means the match was not scored.
     const history = (await get(`players/${id}/match-history`)).filter((h) => h.player_match_outcome !== 5).sort((a, b) => b.start_time - a.start_time)
@@ -99,15 +134,17 @@ async function load(id) {
     try { full = await details(id, history, known) } catch (e) { if (!old) throw e; console.warn('details', e) }
     try { await leads(id, history, full) } catch (e) { console.warn('leads', e) }
     const rows = history.map((h) => row(h, full[h.match_id]))
-    let { avg, med } = old || {}
-    try {
-      const n = await averages(rows, 'n', 'normal'), b = await averages(rows, 'b', 'street_brawl')
-      avg = { n: n.avg, b: b.avg }
-      med = { n: n.med, b: b.med }
-    } catch (e) { console.warn('averages', e) }
-    const fresh = { at: Math.floor(Date.now() / 1000), rows, avg: avg || { n: {}, b: {} }, med: med || { n: {}, b: {} } }
+    const was = { avg: { n: {}, b: {} }, med: { n: {}, b: {} }, deaths: {}, mates: [], ...old }
+    if (!old) say('C', pack({ ...was, at: Math.floor(Date.now() / 1000), rows })) // the first start: the matches must not wait for the extras
+    const [n, b, died, met] = await Promise.all([
+      orElse('averages', { avg: was.avg.n, med: was.med.n }, averages(rows, 'n', 'normal')),
+      orElse('averages', { avg: was.avg.b, med: was.med.b }, averages(rows, 'b', 'street_brawl')),
+      orElse('deaths', was.deaths, deaths(id, rows, was.deaths)),
+      orElse('mates', was.mates, mates(id, was.mates)),
+    ])
+    const fresh = { at: Math.floor(Date.now() / 1000), rows, avg: { n: n.avg, b: b.avg }, med: { n: n.med, b: b.med }, deaths: died, mates: met }
     write(key, fresh)
-    say('F', JSON.stringify(fresh))
+    say('F', pack(fresh))
   } catch (e) { say('E', String(e.message || e)) }
 }
 
