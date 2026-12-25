@@ -33,7 +33,7 @@ async function get(path) {
 
 const modeOf = (h) => h.game_mode === 4 ? 'b' : h.game_mode !== 1 ? 'o' : h.match_mode === 4 ? 'r' : h.match_mode === 1 ? 'n' : 'o'
 
-// Damage and the rest exist only in metadata: [lane, dmg, heal, obj, shots, hits, headshots, parries, missed parries, mvp]
+// Damage and the rest exist only in metadata: [lane, dmg, heal, obj, shots, hits, headshots, parries, missed parries, mvp], then the lane lead from leads()
 function detail(match) {
   const p = match.players[0], f = p.final_stats || {}, c = f.custom_user_stats || {}
   const aim = (k) => c['Enemy Hero Accuracy##' + k] || 0
@@ -53,6 +53,21 @@ async function details(id, history, known) {
   const out = { ...known }
   for (const m of await get(`matches/metadata?account_ids=${id}${some}${META}`)) if (m.players.length) out[m.match_id] = detail(m)
   return out
+}
+
+// Souls your lane pair was ahead of the enemy pair at 9:00 (null: no such moment). It takes all 12 players, so only for normal matches and once.
+const LANE_TIME = 540
+async function leads(id, history, full) {
+  const ids = history.filter((h) => modeOf(h) === 'n' && full[h.match_id] && full[h.match_id].length < 11).slice(0, 200).map((h) => h.match_id)
+  for (let i = 0; i < ids.length; i += 100) {
+    for (const m of await get(`matches/metadata?match_ids=${ids.slice(i, i + 100)}&include_player_info=true&extra_player_columns=stats.net_worth,stats.time_stamp_s&limit=100`)) {
+      const me = m.players.find((p) => p.account_id === Number(id))
+      if (!me) continue
+      const lane = m.players.filter((p) => p.assigned_lane === me.assigned_lane), foes = lane.filter((p) => p.team !== me.team).length
+      const lead = lane.reduce((s, p) => s + (p.team === me.team ? 1 : -1) * p.stats_net_worth[p.stats_time_stamp_s.indexOf(LANE_TIME)], 0)
+      full[m.match_id] = [...full[m.match_id], foes && foes * 2 === lane.length && Number.isFinite(lead) ? lead : null]
+    }
+  }
 }
 
 // The average player on each hero: [kills, deaths, assists, souls/min, damage/min, objective damage/min]
@@ -80,6 +95,7 @@ async function load(id) {
     for (const r of old ? old.rows : []) if (r.length > 13) known[r[0]] = r.slice(13)
     let full = known
     try { full = await details(id, history, known) } catch (e) { if (!old) throw e; console.warn('details', e) }
+    try { await leads(id, history, full) } catch (e) { console.warn('leads', e) }
     const rows = history.map((h) => row(h, full[h.match_id]))
     let avg = old && old.avg
     try { avg = { n: await averages(rows, 'n', 'normal'), b: await averages(rows, 'b', 'street_brawl') } } catch (e) { console.warn('averages', e) }
