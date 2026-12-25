@@ -70,16 +70,18 @@ async function leads(id, history, full) {
   }
 }
 
-// The average player on each hero: [kills, deaths, assists, souls/min, damage/min, objective damage/min]
+// The average player and the typical (median) match on each hero: [kills, deaths, assists, souls/min, damage/min, objective damage/min]
 async function averages(rows, mode, api) {
   const games = {}
   for (const r of rows) if (r[5] === mode) games[r[1]] = (games[r[1]] || 0) + 1
   const ids = Object.keys(games).filter((h) => games[h] >= 3)
-  const out = {}
+  const out = { avg: {}, med: {} }
   if (!ids.length) return out
   const since = (Math.floor(Date.now() / 1000 / DAY) - 30) * DAY
   for (const b of await get(`analytics/player-stats/metrics?bucket=hero&hero_ids=${ids}&game_mode=${api}&min_unix_timestamp=${since}`)) {
-    out[b.bucket] = ['kills', 'deaths', 'assists', 'net_worth_per_min', 'player_damage_per_min', 'boss_damage_per_min'].map((k) => Math.round(b[k].avg * 100) / 100)
+    const all = (p) => ['kills', 'deaths', 'assists', 'net_worth_per_min', 'player_damage_per_min', 'boss_damage_per_min'].map((k) => Math.round(b[k][p] * 100) / 100)
+    out.avg[b.bucket] = all('avg')
+    out.med[b.bucket] = all('percentile50')
   }
   return out
 }
@@ -87,7 +89,7 @@ async function averages(rows, mode, api) {
 async function load(id) {
   const key = 'ds:' + id
   const old = read(key)
-  if (old) say('C', JSON.stringify({ at: old.at, rows: old.rows, avg: old.avg }))
+  if (old) say('C', JSON.stringify({ at: old.at, rows: old.rows, avg: old.avg, med: old.med }))
   try {
     // Outcome 5 means the match was not scored.
     const history = (await get(`players/${id}/match-history`)).filter((h) => h.player_match_outcome !== 5).sort((a, b) => b.start_time - a.start_time)
@@ -97,9 +99,13 @@ async function load(id) {
     try { full = await details(id, history, known) } catch (e) { if (!old) throw e; console.warn('details', e) }
     try { await leads(id, history, full) } catch (e) { console.warn('leads', e) }
     const rows = history.map((h) => row(h, full[h.match_id]))
-    let avg = old && old.avg
-    try { avg = { n: await averages(rows, 'n', 'normal'), b: await averages(rows, 'b', 'street_brawl') } } catch (e) { console.warn('averages', e) }
-    const fresh = { at: Math.floor(Date.now() / 1000), rows, avg: avg || { n: {}, b: {} } }
+    let { avg, med } = old || {}
+    try {
+      const n = await averages(rows, 'n', 'normal'), b = await averages(rows, 'b', 'street_brawl')
+      avg = { n: n.avg, b: b.avg }
+      med = { n: n.med, b: b.med }
+    } catch (e) { console.warn('averages', e) }
+    const fresh = { at: Math.floor(Date.now() / 1000), rows, avg: avg || { n: {}, b: {} }, med: med || { n: {}, b: {} } }
     write(key, fresh)
     say('F', JSON.stringify(fresh))
   } catch (e) { say('E', String(e.message || e)) }
