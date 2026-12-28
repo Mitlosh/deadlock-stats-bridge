@@ -5,7 +5,7 @@
 <title>-</title>
 <script>
 // Bridge for the Deadlock profile stats mod. The game can only read this page's title, so answers go out through it.
-// Commands come after # (which browsers never send to the host): "<account id>;load;<n>" or "<account id>;slots=a,b;<n>".
+// Commands come after # (which browsers never send to the host): "<account id>;load;<n>", "<account id>;slots=a,b;<n>" or "0;party=<players>;<n>".
 const API = 'https://api.deadlock-api.com/v1/'
 const PART = 3500 // Chromium cuts titles at 4096
 const DAY = 86400
@@ -25,7 +25,11 @@ function read(key) {
   try { return JSON.parse(localStorage.getItem(key)) } catch (e) { console.warn(key, e); return null }
 }
 function write(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); return true } catch (e) { console.warn(key, e); return false }
+  const save = () => { localStorage.setItem(key, JSON.stringify(value)); return true }
+  try { return save() } catch (e) { console.warn(key, e) }
+  // Full: other players' matches are easy to ask for again.
+  for (const k of Object.keys(localStorage)) if (/^ds:\d/.test(k) && k !== key) localStorage.removeItem(k)
+  try { return save() } catch (e) { console.warn(key, e); return false }
 }
 
 async function get(path) {
@@ -153,7 +157,34 @@ async function load(id) {
   } catch (e) { say('E', String(e.message || e)) }
 }
 
+// Everyone with exactly this name. The search is fuzzy, and exact matches come first without the weight.
+const named = async (name) => (await get(`players/steam-search?limit=300&matches_played_weight=0&min_matches_played_last_30d=0&search_query=${encodeURIComponent(name)}`)
+  .catch((e) => { if (e.message === 'HTTP 404') return []; throw e })).filter((a) => a.personaname === name)
+
+// Who queued together is a guess, the game tells nobody: Steam friends in one team, or teammates in 3 matches over 60 days.
+// players: [name, team, account id or 0]. Several accounts may share a name, friendship picks the right one.
+const TOGETHER = 3, RECENT = 60
+async function parties(players) {
+  const ids = players.map((p) => p[2]).filter(Boolean), byId = ids.length ? await get('players/steam?account_ids=' + ids) : []
+  const who = await Promise.all(players.map(([name, , id]) => id ? byId.filter((a) => a.account_id === id) : named(name)))
+  const since = (Math.floor(Date.now() / 1000 / DAY) - RECENT) * DAY
+  const often = await Promise.all(who.map((a) => a.length !== 1 ? [] : orElse('mates', [],
+    get(`players/${a[0].account_id}/mate-stats?game_mode=normal,street_brawl&min_matches_played=${TOGETHER}&min_unix_timestamp=${since}`)).then((l) => l.map((m) => m.mate_id))))
+  const friend = (a, b) => a.friends.some((f) => f.account_id === b.account_id)
+  const near = (i, j) => who[i].some((a) => who[j].some((b) => friend(a, b) || friend(b, a))) || who[j].length === 1 && often[i].includes(who[j][0].account_id)
+  const group = players.map((p, i) => i)
+  for (let i = 0; i < players.length; i++) for (let j = 0; j < players.length; j++) {
+    if (i === j || players[i][1] !== players[j][1] || group[i] === group[j] || !near(i, j)) continue
+    const old = group[j]
+    group.forEach((g, k) => { if (g === old) group[k] = group[i] })
+  }
+  const links = players.map(([name, team], i) => [name, team, group[i]]).filter((l) => group.filter((g) => g === l[2]).length > 1)
+  return { found: who.filter((a) => a.length).length, links }
+}
+
 function run() {
+  const p = location.hash.match(/^#0;party=([^;]+);/)
+  if (p) return parties(JSON.parse(decodeURIComponent(p[1]))).then((r) => say('P', pack(r)), (e) => say('E', String(e.message || e)))
   const m = location.hash.match(/^#(\d{3,10});(load|slots=([a-z,]{0,100}));/)
   if (!m) return
   if (m[3] !== undefined) return say('K', write('ds:slots', m[3]) ? '1' : '0')
